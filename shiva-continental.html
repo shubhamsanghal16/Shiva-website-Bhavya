@@ -172,7 +172,16 @@ nav:not(.scrolled) .nav-links a{color:rgba(255,255,255,.8)}
   font-family:'Cormorant Garamond',serif;font-size:1.1rem;
   color:var(--bark-mid);letter-spacing:.06em;
 }
+.bkm-stay{
+  display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;
+  padding:.6rem 2rem;background:#fff8e6;border-bottom:1px solid rgba(0,0,0,.08);
+  font-family:'Jost',sans-serif;font-size:.88rem;color:var(--bark);flex-shrink:0;
+}
+.bkm-stay[hidden]{display:none;}
+.bkm-stay strong{font-weight:600;}
+.bkm-stay-hint{color:var(--bark-mid);font-size:.8rem;}
 @media(max-width:600px){
+  .bkm-stay{padding:.55rem 1rem;font-size:.82rem;}
   .bkm-header{padding:.8rem 1rem;}
   .bkm-tagline{display:none;}
   .bkm-bar{padding:.5rem 1rem;flex-wrap:wrap;gap:.5rem;}
@@ -795,6 +804,7 @@ document.addEventListener("DOMContentLoaded",function(){
     <span class="bkm-bar-label">Powered by</span>
     <span class="bkm-bar-badge"><span class="bkm-bar-dot"></span>Djubo Booking Engine · Secure &amp; Instant Confirmation</span>
   </div>
+  <div class="bkm-stay" id="bkmStay" role="status" hidden></div>
   <div class="bkm-body">
     <div class="bkm-loader" id="bkmLoader">
       <div class="bkm-spinner"></div>
@@ -1396,13 +1406,70 @@ document.querySelectorAll('.poi-chip').forEach(chip=>{
 /* ── Booking Modal ── */
 (function(){
   const DJUBO='https://www.secure-booking-engine.com/accounts/7XngYDeENYAAJH1ayOVj_Q/properties/O7MnuV8lpjv85dWWR1z5DQ/booking-engine/web/source/4wsctBw6Oq6j-g9XuxeRzQ/cart/KP1jvaTifw8HPTAxWGR6gQ/#!/rooms';
+  /* Djubo pre-fill: set once Djubo confirms the parameter names their engine accepts.
+     Until then (null) the engine opens on the room list and the stay bar shows the guest's dates.
+     Example: {where:'hash',checkin:'checkin',checkout:'checkout',adults:'adults',children:'children',rooms:'rooms'}
+     where:'hash' appends after #!/rooms?..., where:'query' adds ?... before the #. */
+  const DJUBO_PREFILL=null;
   const modal=document.getElementById('bkModal');
   const frame=document.getElementById('bkmFrame');
   const loader=document.getElementById('bkmLoader');
+  const stayBar=document.getElementById('bkmStay');
   let loaded=false;
 
+  /* Read the stay that Google (or any link) passes to /booknow.
+     Preferred format: /booknow?checkin=YYYY-MM-DD&checkout=YYYY-MM-DD&adults=2&children=0&rooms=1 */
+  function readStay(){
+    if(!/^\/booknow\/?$/.test(location.pathname))return null;
+    const q=new URLSearchParams(location.search);
+    const get=(...k)=>{for(const n of k){const v=q.get(n);if(v)return v.trim();}return '';};
+    const pDate=v=>{
+      let m=/^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v)||/^(\d{4})(\d{2})(\d{2})$/.exec(v);
+      if(m)return new Date(+m[1],+m[2]-1,+m[3]);
+      m=/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/.exec(v); // DD-MM-YYYY (Indian format)
+      if(m)return new Date(+m[3],+m[2]-1,+m[1]);
+      return null;
+    };
+    let ci=pDate(get('checkin','check_in','checkIn','checkin_date','arrival','arrival_date','start_date'));
+    if(!ci){const y=get('checkinyear','ci_year'),mo=get('checkinmonth','ci_month'),d=get('checkinday','ci_day');if(y&&mo&&d)ci=new Date(+y,+mo-1,+d);}
+    if(!ci||isNaN(ci))return null;
+    let co=pDate(get('checkout','check_out','checkOut','checkout_date','departure','departure_date','end_date'));
+    const los=parseInt(get('nights','los','length','length_of_stay'),10);
+    if(!co&&los>0){co=new Date(ci);co.setDate(co.getDate()+los);}
+    if(!co||isNaN(co))return null;
+    const nights=Math.round((co-ci)/864e5);
+    const today=new Date();today.setHours(0,0,0,0);
+    if(nights<1||nights>30||ci<new Date(today-864e5))return null;
+    const num=(v,d,max)=>{const n=parseInt(v,10);return n>=0&&n<=max?n:d;};
+    return {ci,co,nights,
+      adults:num(get('adults','num_adults','guests','adult'),2,20),
+      children:num(get('children','num_children','kids','child'),0,10),
+      rooms:num(get('rooms','num_rooms','room'),1,10)};
+  }
+  const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  const nice=d=>d.toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'});
+
+  function engineUrl(stay){
+    if(!stay||!DJUBO_PREFILL)return DJUBO;
+    const P=DJUBO_PREFILL,ps=new URLSearchParams();
+    const put=(k,v)=>{if(P[k])ps.set(P[k],v);};
+    put('checkin',iso(stay.ci));put('checkout',iso(stay.co));
+    put('adults',stay.adults);put('children',stay.children);put('rooms',stay.rooms);
+    const qs=ps.toString();if(!qs)return DJUBO;
+    const i=DJUBO.indexOf('#');
+    return P.where==='query'?DJUBO.slice(0,i)+'?'+qs+DJUBO.slice(i):DJUBO+'?'+qs;
+  }
+
+  function showStay(stay){
+    if(!stay){stayBar.hidden=true;return;}
+    const g=stay.adults+' adult'+(stay.adults>1?'s':'')+(stay.children?', '+stay.children+' child'+(stay.children>1?'ren':''):'')+(stay.rooms>1?' · '+stay.rooms+' rooms':'');
+    stayBar.innerHTML='<span>Your stay: <strong>'+nice(stay.ci)+' → '+nice(stay.co)+'</strong> · '+stay.nights+' night'+(stay.nights>1?'s':'')+' · '+g+'</span>'+
+      (DJUBO_PREFILL?'':'<span class="bkm-stay-hint">Select these dates below to see live rates.</span>');
+    stayBar.hidden=false;
+  }
+
   function openModal(){
-    if(!loaded){frame.src=DJUBO;loaded=true;}
+    if(!loaded){const stay=readStay();showStay(stay);frame.src=engineUrl(stay);loaded=true;}
     modal.classList.add('open');
     document.body.style.overflow='hidden';
   }
@@ -1568,16 +1635,30 @@ document.querySelectorAll('.poi-chip').forEach(chip=>{
   var closeBtn=document.getElementById('closeBooking');
   if(!modal||!openBtn||!closeBtn)return;
   function isOpen(){return modal.classList.contains('open')}
-  var bkEv=function(){try{fetch('/api/track',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({ev:'booking_open'})}).catch(function(){})}catch(e){}};
+  function isBk(){return /^\/booknow\/?$/.test(location.pathname)}
+  var sendEv=function(ev){try{fetch('/api/track',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({ev:ev})}).catch(function(){})}catch(e){}};
+  var bkEv=function(){sendEv('booking_open')};
+  /* Visitor arrived straight on /booknow (e.g. from Google's official-site price).
+     Closing the booking window must keep them on our homepage, not send them back to Google. */
+  var direct=isBk();
   new MutationObserver(function(){
-    if(isOpen()&&location.pathname!=='/booknow'){bkEv();try{history.pushState({bk:1},'','/booknow')}catch(e){}}
-    else if(!isOpen()&&location.pathname==='/booknow'){try{history.back()}catch(e){}}
+    if(isOpen()&&!isBk()){bkEv();try{history.pushState({bk:1},'','/booknow')}catch(e){}}
+    else if(!isOpen()&&isBk()){
+      if(direct){direct=false;try{history.replaceState(null,'','/')}catch(e){}}
+      else{try{history.back()}catch(e){}}
+    }
   }).observe(modal,{attributes:true,attributeFilter:['class']});
   window.addEventListener('popstate',function(){
-    if(location.pathname==='/booknow'){if(!isOpen())openBtn.click()}
+    if(isBk()){if(!isOpen())openBtn.click()}
     else if(isOpen()){closeBtn.click()}
   });
-  if(location.pathname==='/booknow'||location.pathname==='/booknow/'){if(!isOpen()){bkEv();openBtn.click()}}
+  if(direct){
+    var q=new URLSearchParams(location.search),src=(q.get('utm_source')||'').toLowerCase();
+    var fromGoogle=src==='google'||q.has('gclid')||/(^|\.)google\./.test((function(){try{return new URL(document.referrer).hostname}catch(e){return ''}})());
+    if(fromGoogle)sendEv('booknow_google');
+    if(q.has('checkin')||q.has('check_in')||q.has('arrival'))sendEv('booknow_with_dates');
+    if(!isOpen()){bkEv();openBtn.click()}
+  }
 })();
 </script>
 </body>
